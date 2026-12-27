@@ -1,0 +1,86 @@
+# ==============================================================================
+# Credentials, Secrets & Environment Files (NEVER commit)
+# ==============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*secret*
+*token*
+credentials.json
+service_account*.json
+
+# ==============================================================================
+# 3D Model Binaries & Downloaded Assets
+# ==============================================================================
+zoology_output/models_3d/
+*.glb
+*.gltf
+*.obj
+*.mtl
+*.fbx
+*.usdz
+*.stl
+*.ply
+*.blend
+*.zip
+
+# ==============================================================================
+# Log Files
+# ==============================================================================
+zoology_output/
+zoology_output/logs/
+logs/
+*.log
+*.log.*
+
+# ==============================================================================
+# SQLite Cache & Runtime State
+# ==============================================================================
+zoology_output/cache/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+
+# Optional: uncomment if you do not want generated CSV/XLSX/JSON exports pushed
+# zoology_output/exports/
+
+# ==============================================================================
+# Python Artifacts & Virtual Environments
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# ==============================================================================
+# Editor, OS & Temporary Files
+# ==============================================================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*.xlsx
+~$*.docx
+~$*.csv
+*.tmp
+*.bak
+*.swp
+tmp/
