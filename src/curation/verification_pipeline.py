@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -12,15 +13,16 @@ from typing import Any
 
 import httpx
 
-from src.config import EXPORTS_DIR, OLLAMA_MODEL, USER_AGENT, ensure_directories
+from src.config import EXPORTS_DIR, OLLAMA_MODEL, USER_AGENT, ensure_directories, get_effective_ollama_model_version
 from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.duplicate_detector import detect_cross_source_duplicates
 from src.curation.licensing import classify_license
 from src.curation.metadata_screener import assign_shortlists, screen_candidate_metadata
 from src.curation.models import NormalizedSpecimenRecord
 from src.curation.preview_cache import PREVIEWS_CACHE_DIR, fetch_or_get_cached_preview
-from src.curation.semantic_verifier import verify_candidate_semantics
+from src.curation.semantic_verifier import SEMANTIC_PROMPT_VERSION, verify_candidate_semantics
 from src.curation.store import CurationStore
+from src.curation.text_utils import identity_signature
 from src.curation.verification_models import (
     CandidateVerificationRecord,
     DuplicateGroupRecord,
@@ -31,7 +33,52 @@ from src.curation.verification_models import (
     VerificationStatus,
     VisualVerificationResult,
 )
-from src.curation.visual_verifier import verify_candidate_visual
+from src.curation.visual_verifier import VISION_PROMPT_VERSION, verify_candidate_visual
+
+
+def _semantic_checkpoint_fingerprint(
+    identity: NormalizedSpecimenRecord,
+    candidate: DiscoveredCandidate,
+) -> str:
+    """Stable input fingerprint for Stage B semantic checkpoint invalidation."""
+    material = json.dumps(
+        {
+            "model": OLLAMA_MODEL,
+            "model_version": get_effective_ollama_model_version(),
+            "prompt_version": SEMANTIC_PROMPT_VERSION,
+            "id_sig": list(identity_signature(identity, include_asset_class=True)),
+            "source": candidate.source_name,
+            "mid": candidate.source_model_id,
+            "title": candidate.model_title,
+            "desc": (candidate.model_description or "").strip()[:700],
+            "tags": candidate.source_tags[:20],
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _visual_checkpoint_fingerprint(
+    identity: NormalizedSpecimenRecord,
+    candidate: DiscoveredCandidate,
+    image_sha256: str | None,
+) -> str:
+    """Stable input fingerprint for Stage C visual checkpoint invalidation."""
+    material = json.dumps(
+        {
+            "model": OLLAMA_MODEL,
+            "model_version": get_effective_ollama_model_version(),
+            "prompt_version": VISION_PROMPT_VERSION,
+            "id_sig": list(identity_signature(identity, include_asset_class=True)),
+            "source": candidate.source_name,
+            "mid": candidate.source_model_id,
+            "title": candidate.model_title,
+            "image_sha256": image_sha256 or "",
+            "preview_url": candidate.preview_image_url or "",
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 logger = logging.getLogger("phase4_verification")
 
@@ -82,17 +129,6 @@ BENCHMARK_REFERENCE_IDS: list[str] = [
     "MUS-336",  # SKULL OF FISH
     "MUS-345",  # SKULL OF TIGER
 ]
-
-
-def _identity_signature(identity: NormalizedSpecimenRecord) -> tuple[str, ...]:
-    return (
-        identity.identity_type,
-        identity.asset_class,
-        (identity.normalized_common_name or "").lower(),
-        (identity.accepted_scientific_name or "").lower(),
-        (identity.anatomical_target or "").lower(),
-        identity.original_name.lower().strip(),
-    )
 
 
 def _should_run_vision(
@@ -609,6 +645,11 @@ async def run_phase4_verification(
                 by_ref[c.reference_id].append(c)
 
         already_verified = set() if refresh else active_store.verified_reference_ids()
+        if refresh and target_ids:
+            active_store.clear_candidate_checkpoints(sorted(target_ids))
+
+        checkpoint_stats = {"stage_b_reused": 0, "stage_c_reused": 0, "stage_b_saved": 0, "stage_c_saved": 0}
+        llm_cache_stats = {"hits": 0, "misses": 0}
         logger.info(
             "Phase 4 Verification | Targeted refs=%d | Already verified=%d | MaxSem=%d | MaxVis=%d",
             len(eligible),
@@ -619,7 +660,7 @@ async def run_phase4_verification(
 
         # In-memory reuse caches seeded from prior SQLite runs + identical signatures
         # so repeated organisms/assets across catalogue rows never repeat GPU work!
-        id_by_ref = {r.reference_id: _identity_signature(r) for r in all_p2}
+        id_by_ref = {r.reference_id: identity_signature(r, include_asset_class=True) for r in all_p2}
         sem_memo: dict[tuple[str, str, tuple[str, ...]], SemanticVerificationResult] = {}
         vis_memo: dict[tuple[str, tuple[str, ...]], VisualVerificationResult] = {}
         for prev_v in active_store.all_verifications():
@@ -648,26 +689,50 @@ async def run_phase4_verification(
                 if identity.reference_id in already_verified:
                     continue
 
-                id_sig = _identity_signature(identity)
+                id_sig = identity_signature(identity, include_asset_class=True)
                 cands = by_ref.get(identity.reference_id, [])
+                ref_ckpts = active_store.get_checkpoints_for_reference(identity.reference_id)
 
                 # Stage A: Deterministic screening across ALL candidates of this reference
                 screened = [(c, screen_candidate_metadata(identity, c)) for c in cands]
                 ordered = assign_shortlists(screened, max_semantic=max_semantic_per_ref)
 
-                # Stage B: Semantic verification for shortlisted items
+                # Stage B: Semantic verification for shortlisted items with per-candidate checkpointing
                 sem_results: list[tuple[DiscoveredCandidate, MetadataScreeningResult, SemanticVerificationResult]] = []
                 for cand, screen in ordered:
                     if not screen.shortlisted_for_semantic:
                         sem_results.append((cand, screen, SemanticVerificationResult(executed=False)))
                         continue
-                    s_key = (cand.source_name, cand.source_model_id, id_sig)
-                    if s_key in sem_memo:
-                        sem = sem_memo[s_key]
+                    sem_fp = _semantic_checkpoint_fingerprint(identity, cand)
+                    ckpt_b = ref_ckpts.get((cand.candidate_id, "stage_b_semantic"))
+                    if ckpt_b and ckpt_b.get("status") == "COMPLETED" and ckpt_b.get("input_fingerprint") == sem_fp:
+                        sem = SemanticVerificationResult.model_validate(ckpt_b["payload"])
+                        checkpoint_stats["stage_b_reused"] += 1
                     else:
-                        sem = await verify_candidate_semantics(ollama_client, identity, cand)
-                        if sem.executed:
-                            sem_memo[s_key] = sem
+                        s_key = (cand.source_name, cand.source_model_id, id_sig)
+                        if s_key in sem_memo:
+                            sem = sem_memo[s_key]
+                        else:
+                            sem = await verify_candidate_semantics(
+                                ollama_client,
+                                identity,
+                                cand,
+                                store=active_store,
+                                cache_stats=llm_cache_stats,
+                                bypass_cache=refresh,
+                            )
+                            if sem.executed:
+                                sem_memo[s_key] = sem
+                        active_store.save_candidate_checkpoint(
+                            cand.candidate_id,
+                            stage="stage_b_semantic",
+                            reference_id=identity.reference_id,
+                            status=("COMPLETED" if sem.executed else "FAILED"),
+                            input_fingerprint=sem_fp,
+                            payload=sem.model_dump(),
+                            error_message=sem.error,
+                        )
+                        checkpoint_stats["stage_b_saved"] += 1
                     sem_results.append((cand, screen, sem))
 
                 # Stage C: Visual verification for top semantically viable candidates with previews
@@ -705,26 +770,82 @@ async def run_phase4_verification(
                         entry = await fetch_or_get_cached_preview(
                             http_client, active_store, cand.preview_image_url, cache_dir=target_preview_dir
                         )
-                        if entry.fetch_status == "OK" and entry.image_sha256:
-                            v_key = (entry.image_sha256, id_sig)
-                            if v_key in vis_memo:
-                                vis = vis_memo[v_key].model_copy(update={"preview_url": entry.preview_url})
+                        vis_fp = _visual_checkpoint_fingerprint(identity, cand, entry.image_sha256)
+                        ckpt_c = ref_ckpts.get((cand.candidate_id, "stage_c_visual"))
+                        if ckpt_c and ckpt_c.get("status") == "COMPLETED" and ckpt_c.get("input_fingerprint") == vis_fp:
+                            vis = VisualVerificationResult.model_validate(ckpt_c["payload"])
+                            checkpoint_stats["stage_c_reused"] += 1
+                        else:
+                            if entry.fetch_status == "OK" and entry.image_sha256:
+                                v_key = (entry.image_sha256, id_sig)
+                                if v_key in vis_memo:
+                                    vis = vis_memo[v_key].model_copy(update={"preview_url": entry.preview_url})
+                                else:
+                                    vis = await verify_candidate_visual(
+                                        http_client,
+                                        ollama_client,
+                                        active_store,
+                                        identity,
+                                        cand,
+                                        preview_entry=entry,
+                                        cache_stats=llm_cache_stats,
+                                        bypass_cache=refresh,
+                                    )
+                                    if vis.executed:
+                                        vis_memo[v_key] = vis
                             else:
                                 vis = await verify_candidate_visual(
-                                    http_client, ollama_client, active_store, identity, cand, preview_entry=entry
+                                    http_client,
+                                    ollama_client,
+                                    active_store,
+                                    identity,
+                                    cand,
+                                    preview_entry=entry,
+                                    cache_stats=llm_cache_stats,
+                                    bypass_cache=refresh,
                                 )
-                                if vis.executed:
-                                    vis_memo[v_key] = vis
-                        else:
-                            vis = await verify_candidate_visual(
-                                http_client, ollama_client, active_store, identity, cand, preview_entry=entry
+                            ckpt_status = (
+                                "COMPLETED"
+                                if vis.executed
+                                else (
+                                    "UNAVAILABLE"
+                                    if vis.preview_status in ("UNAVAILABLE", "FETCH_FAILED", "UNSUPPORTED_FORMAT")
+                                    else "FAILED"
+                                )
                             )
+                            active_store.save_candidate_checkpoint(
+                                cand.candidate_id,
+                                stage="stage_c_visual",
+                                reference_id=identity.reference_id,
+                                status=ckpt_status,
+                                input_fingerprint=vis_fp,
+                                payload=vis.model_dump(),
+                                error_message=vis.error,
+                            )
+                            checkpoint_stats["stage_c_saved"] += 1
 
                     ref_records.append(
                         synthesize_verification(identity, cand, screen, sem, vis, now_iso)
                     )
 
-                active_store.save_verification_batch(identity.reference_id, ref_records)
+                # Reference completion gating: NEVER mark complete while any required Stage B/C op FAILED
+                has_failed_required = any(
+                    (
+                        screen.shortlisted_for_semantic and not sem.executed
+                    )
+                    or (
+                        screen.shortlisted_for_vision
+                        and bool(cand.preview_image_url)
+                        and vis.preview_status == "VISION_ERROR"
+                    )
+                    for (cand, screen, _sem_unused), rec in zip(sem_results, ref_records)
+                    for sem, vis in [(rec.metadata_verification, rec.visual_verification)]
+                )
+                active_store.save_verification_batch(
+                    identity.reference_id,
+                    ref_records,
+                    mark_complete=not has_failed_required,
+                )
                 if idx % 10 == 0 or idx == len(eligible):
                     logger.info(
                         "Phase 4 Progress %d/%d | %s (%s) | total=%d sem=%d vis=%d verified=%d rej=%d",
@@ -754,6 +875,8 @@ async def run_phase4_verification(
             preview_cache_count=len(preview_map),
             benchmark_mode=benchmark_mode,
         )
+        report["llm_cache_stats"] = llm_cache_stats
+        report["checkpoint_stats"] = checkpoint_stats
 
         # Write outputs
         if benchmark_mode:

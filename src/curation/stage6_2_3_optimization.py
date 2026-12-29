@@ -11,7 +11,6 @@ Rules enforced:
 
 from __future__ import annotations
 
-import asyncio
 from collections import Counter
 import csv
 from datetime import datetime, timezone
@@ -37,11 +36,6 @@ from src.curation.quality_assessor import (
     extract_educational_label_cues,
     run_qwen_multiview_quality_check,
     synthesize_phase6_2_assessment,
-)
-from src.curation.quality_models import (
-    MultimodalQualityLLMResult,
-    Phase62CalibratedAssessmentRecord,
-    RenderVisibilityMetrics,
 )
 from src.curation.specimen_isolator import analyze_specimen_isolation
 from src.curation.stage5_models import TechnicalValidationResult
@@ -652,6 +646,7 @@ async def run_phase6_2_3_optimization(
                         identity=ident,
                         candidate=cand,
                         geom=opt_geom,
+                        store=active_store,
                     )
                 else:
                     llm_res = prior_rec.multimodal_review

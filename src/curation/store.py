@@ -28,7 +28,7 @@ class CurationStore:
         ensure_directories()
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -232,8 +232,52 @@ class CurationStore:
                     curator_suitability TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     assessed_at TEXT NOT NULL,
-                    PRIMARY KEY (candidate_id, assessment_version)
+                PRIMARY KEY (candidate_id, assessment_version)
                 )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS llm_response_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    task_type TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    prompt_version TEXT NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    params_hash TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    last_hit_at TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_llm_cache_task
+                ON llm_response_cache(task_type, model_name)
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS candidate_verification_checkpoints (
+                    candidate_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    reference_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    input_fingerprint TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    error_message TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (candidate_id, stage)
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_ckpt_ref_stage
+                ON candidate_verification_checkpoints(reference_id, stage)
                 """
             )
 
@@ -469,6 +513,8 @@ class CurationStore:
         self,
         reference_id: str,
         records: list[CandidateVerificationRecord],
+        *,
+        mark_complete: bool = True,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         verified_cnt = sum(1 for r in records if r.verification_status == "VERIFIED_RELEVANT")
@@ -505,24 +551,37 @@ class CurationStore:
                         for r in records
                     ],
                 )
-            self._conn.execute(
-                """
-                INSERT INTO verification_runs (
-                    reference_id, total_candidates, verified_count, rejected_count, manual_review_count, updated_at
+            if mark_complete:
+                self._conn.execute(
+                    """
+                    INSERT INTO verification_runs (
+                        reference_id, total_candidates, verified_count, rejected_count, manual_review_count, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(reference_id) DO UPDATE SET
+                        total_candidates = excluded.total_candidates,
+                        verified_count = excluded.verified_count,
+                        rejected_count = excluded.rejected_count,
+                        manual_review_count = excluded.manual_review_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (reference_id, len(records), verified_cnt, rejected_cnt, manual_cnt, now),
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(reference_id) DO UPDATE SET
-                    total_candidates = excluded.total_candidates,
-                    verified_count = excluded.verified_count,
-                    rejected_count = excluded.rejected_count,
-                    manual_review_count = excluded.manual_review_count,
-                    updated_at = excluded.updated_at
-                """,
-                (reference_id, len(records), verified_cnt, rejected_cnt, manual_cnt, now),
-            )
 
     def verified_reference_ids(self) -> set[str]:
-        cur = self._conn.execute("SELECT reference_id FROM verification_runs")
+        """Return completed references, excluding any with FAILED candidate checkpoints."""
+        cur = self._conn.execute(
+            """
+            SELECT vr.reference_id
+            FROM verification_runs vr
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM candidate_verification_checkpoints ck
+                WHERE ck.reference_id = vr.reference_id
+                  AND ck.status = 'FAILED'
+            )
+            """
+        )
         return {r["reference_id"] for r in cur.fetchall()}
 
     def all_verifications(self) -> list[CandidateVerificationRecord]:
@@ -842,3 +901,209 @@ class CurationStore:
                 (assessment_version,),
             )
         return [Phase62CalibratedAssessmentRecord.model_validate_json(r["payload_json"]) for r in cur.fetchall()]
+
+    # --- Stage B.1 & B.2: Persistent LLM Response Cache & Per-Candidate Checkpoints ---
+
+    def get_llm_cache(self, cache_key: str) -> dict[str, Any] | None:
+        """Return cached structured JSON response if valid and increment hit tracking atomically."""
+        cur = self._conn.execute(
+            "SELECT response_json FROM llm_response_cache WHERE cache_key = ?",
+            (cache_key,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        try:
+            parsed = json.loads(row["response_json"])
+        except Exception:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE llm_response_cache
+                SET hit_count = hit_count + 1,
+                    last_hit_at = ?
+                WHERE cache_key = ?
+                """,
+                (now, cache_key),
+            )
+        return parsed
+
+    def peek_llm_cache_record(self, cache_key: str) -> dict[str, Any] | None:
+        """Inspect cached LLM metadata & parsed payload without incrementing hit_count."""
+        cur = self._conn.execute(
+            "SELECT * FROM llm_response_cache WHERE cache_key = ?",
+            (cache_key,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        rec = dict(row)
+        rec["response"] = json.loads(rec.pop("response_json"))
+        return rec
+
+    def save_llm_cache(
+        self,
+        cache_key: str,
+        *,
+        task_type: str,
+        model_name: str,
+        model_version: str,
+        prompt_version: str,
+        input_hash: str,
+        params_hash: str,
+        response: dict[str, Any],
+    ) -> None:
+        """Transaction-safe upsert of a validated structured LLM response."""
+        now = datetime.now(timezone.utc).isoformat()
+        serialized = json.dumps(response, ensure_ascii=False, sort_keys=True)
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO llm_response_cache (
+                    cache_key, task_type, model_name, model_version, prompt_version,
+                    input_hash, params_hash, response_json, hit_count, created_at, last_hit_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    task_type = excluded.task_type,
+                    model_name = excluded.model_name,
+                    model_version = excluded.model_version,
+                    prompt_version = excluded.prompt_version,
+                    input_hash = excluded.input_hash,
+                    params_hash = excluded.params_hash,
+                    response_json = excluded.response_json,
+                    last_hit_at = excluded.last_hit_at
+                """,
+                (
+                    cache_key,
+                    task_type,
+                    model_name,
+                    model_version,
+                    prompt_version,
+                    input_hash,
+                    params_hash,
+                    serialized,
+                    now,
+                    now,
+                ),
+            )
+
+    def llm_cache_stats(self) -> dict[str, Any]:
+        """Return persistent LLM cache entry counts and total hits grouped by task_type."""
+        cur = self._conn.execute(
+            """
+            SELECT task_type, COUNT(*) AS entries, COALESCE(SUM(hit_count), 0) AS total_hits
+            FROM llm_response_cache
+            GROUP BY task_type
+            ORDER BY task_type
+            """
+        )
+        by_task = {r["task_type"]: {"entries": int(r["entries"]), "total_hits": int(r["total_hits"])} for r in cur.fetchall()}
+        return {
+            "total_entries": sum(v["entries"] for v in by_task.values()),
+            "total_hits": sum(v["total_hits"] for v in by_task.values()),
+            "by_task": by_task,
+        }
+
+    def save_candidate_checkpoint(
+        self,
+        candidate_id: str,
+        *,
+        stage: str,
+        reference_id: str,
+        status: str,
+        input_fingerprint: str,
+        payload: dict[str, Any],
+        error_message: str | None = None,
+    ) -> None:
+        """Persist granular per-candidate verification checkpoint immediately after operation."""
+        now = datetime.now(timezone.utc).isoformat()
+        serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO candidate_verification_checkpoints (
+                    candidate_id, stage, reference_id, status, input_fingerprint,
+                    payload_json, error_message, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(candidate_id, stage) DO UPDATE SET
+                    reference_id = excluded.reference_id,
+                    status = excluded.status,
+                    input_fingerprint = excluded.input_fingerprint,
+                    payload_json = excluded.payload_json,
+                    error_message = excluded.error_message,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    candidate_id,
+                    stage,
+                    reference_id,
+                    status,
+                    input_fingerprint,
+                    serialized,
+                    error_message,
+                    now,
+                ),
+            )
+
+    def get_candidate_checkpoint(self, candidate_id: str, stage: str) -> dict[str, Any] | None:
+        """Fetch a saved candidate checkpoint by (candidate_id, stage)."""
+        cur = self._conn.execute(
+            """
+            SELECT * FROM candidate_verification_checkpoints
+            WHERE candidate_id = ? AND stage = ?
+            """,
+            (candidate_id, stage),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        rec = dict(row)
+        rec["payload"] = json.loads(rec.pop("payload_json"))
+        return rec
+
+    def get_checkpoints_for_reference(
+        self,
+        reference_id: str,
+        stage: str | None = None,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Load all saved candidate checkpoints for a reference_id keyed by (candidate_id, stage)."""
+        if stage:
+            cur = self._conn.execute(
+                """
+                SELECT * FROM candidate_verification_checkpoints
+                WHERE reference_id = ? AND stage = ?
+                """,
+                (reference_id, stage),
+            )
+        else:
+            cur = self._conn.execute(
+                """
+                SELECT * FROM candidate_verification_checkpoints
+                WHERE reference_id = ?
+                """,
+                (reference_id,),
+            )
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in cur.fetchall():
+            rec = dict(row)
+            rec["payload"] = json.loads(rec.pop("payload_json"))
+            out[(rec["candidate_id"], rec["stage"])] = rec
+        return out
+
+    def clear_candidate_checkpoints(self, reference_ids: list[str] | None = None) -> None:
+        """Clear candidate checkpoints (scoped to reference_ids when provided)."""
+        with self._conn:
+            if reference_ids:
+                placeholders = ",".join("?" for _ in reference_ids)
+                self._conn.execute(
+                    f"DELETE FROM candidate_verification_checkpoints WHERE reference_id IN ({placeholders})",
+                    reference_ids,
+                )
+            else:
+                self._conn.execute("DELETE FROM candidate_verification_checkpoints")

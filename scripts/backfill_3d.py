@@ -32,18 +32,20 @@ import zipfile
 
 import httpx
 import requests
-from morphosource import DownloadConfig, DownloadVisibility, search_media
-from morphosource.download import get_download_media_zip_url
+from morphosource import DownloadConfig, DownloadVisibility
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import trimesh
 from trimesh.visual.material import PBRMaterial
 from trimesh.visual.texture import TextureVisuals
 
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
 from src.cache import AgentCache
 from src.cleaner import load_and_clean_catalog
 from src.config import (
-    BASE_DIR,
     LOG_FILE,
     MODELS_3D_DIR,
     MORPHOSOURCE_API_KEY,
@@ -602,10 +604,11 @@ def _render_fallback_plaque_png(record: dict[str, Any], out_path: Path) -> Path:
     draw.rectangle([28, 28, w - 28, h - 28], outline=(42, 74, 58), width=6)
     draw.rectangle([44, 44, w - 44, h - 44], outline=(160, 142, 108), width=2)
 
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     try:
-        font_title = ImageFont.truetype("C:/Windows/Fonts/georgia.ttf", 40)
-        font_sub = ImageFont.truetype("C:/Windows/Fonts/georgia.ttf", 24)
-        font_body = ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 22)
+        font_title = ImageFont.truetype(str(fonts_dir / "georgia.ttf"), 40)
+        font_sub = ImageFont.truetype(str(fonts_dir / "georgia.ttf"), 24)
+        font_body = ImageFont.truetype(str(fonts_dir / "arial.ttf"), 22)
     except Exception:
         font_title = ImageFont.load_default()
         font_sub = font_title

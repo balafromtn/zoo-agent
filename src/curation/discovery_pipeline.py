@@ -69,14 +69,7 @@ def deduplicate_candidates(
     return unique, dup_count
 
 
-def _identity_signature(identity: NormalizedSpecimenRecord) -> tuple[str, ...]:
-    return (
-        identity.identity_type,
-        (identity.normalized_common_name or "").lower(),
-        (identity.accepted_scientific_name or "").lower(),
-        (identity.anatomical_target or "").lower(),
-        identity.original_name.lower().strip(),
-    )
+from src.curation.text_utils import identity_signature as _identity_signature
 
 
 def _clone_candidates_for_reference(

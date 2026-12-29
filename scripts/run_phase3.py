@@ -4,36 +4,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
-from logging.handlers import RotatingFileHandler
+from pathlib import Path
 import sys
 
-from src.config import LOG_FILE, ensure_directories
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.config import configure_logging
 from src.curation.discovery_pipeline import run_phase3_discovery
 
 
-def _setup_logging() -> None:
-    ensure_directories()
-    fmt = logging.Formatter(
-        fmt="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.handlers.clear()
-    for h in (
-        logging.StreamHandler(sys.stdout),
-        RotatingFileHandler(LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"),
-    ):
-        h.setLevel(logging.INFO)
-        h.setFormatter(fmt)
-        root.addHandler(h)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-
-
 def main() -> None:
-    _setup_logging()
+    configure_logging(include_file=True)
     parser = argparse.ArgumentParser(description="Phase 3: Multi-source 3D model discovery (DISCOVERY ONLY)")
     parser.add_argument("--refresh", action="store_true", help="Re-search all eligible references.")
     parser.add_argument("--retry-429", action="store_true", help="Clear and re-search references that hit HTTP 429.")

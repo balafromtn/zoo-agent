@@ -15,7 +15,6 @@ from src.config import EXPORTS_DIR, MODELS_3D_DIR
 from src.curation.batch_selector import (
     classify_presentation_label,
     reconcile_eligible_pool,
-    record_phase5_pilot_approvals,
     select_expansion_batch,
 )
 from src.curation.discovery_models import DiscoveredCandidate, make_candidate_id

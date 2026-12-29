@@ -508,7 +508,7 @@ async def test_end_to_end_pipeline_resume_errors_and_cache_preservation(
                             "organism_match": "EXACT",
                             "taxonomic_specificity": "EXACT_SPECIES",
                             "anatomy_match": "EXACT",
-                            "is_whole_organism_for_organ_request": False,
+                            "depicts_entire_body_without_requested_organ": False,
                             "is_genuine_3d_anatomical_model": True,
                             "is_decorative_or_entertainment": False,
                             "has_misleading_metadata": False,
@@ -541,7 +541,66 @@ async def test_end_to_end_pipeline_resume_errors_and_cache_preservation(
         assert (test_exports / "phase4_verification_report.json").exists()
 
         calls_after_first = ollama_calls["count"]
-        # Second run without refresh must resume with zero additional Ollama calls!
+        # Complete refs (MUS-309, MUS-901) are skipped (0 new calls), while failed MUS-902 (SHARK JAW) retries!
+        fail_shark = {"active": True}
+
+        def ollama_handler_recovery(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8"))
+            user_msg = body["messages"][-1]
+            if "SHARK JAW" in user_msg["content"]:
+                ollama_calls["count"] += 1
+                if fail_shark["active"]:
+                    return httpx.Response(200, json={"message": {"content": "NOT JSON AT ALL"}})
+                if user_msg.get("images"):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "is_biological_asset": True,
+                                        "is_actual_3d_preview": True,
+                                        "is_decorative_or_game_asset": False,
+                                        "is_slide_poster_or_2d": False,
+                                        "visible_subject": "shark jaw",
+                                        "visible_anatomy": "jaw",
+                                        "matches_requested_organism": True,
+                                        "matches_requested_anatomy": True,
+                                        "preview_sufficient_evidence": True,
+                                        "confidence": 0.90,
+                                        "evidence": ["Shark jaw with teeth"],
+                                        "concerns": [],
+                                        "reasoning": "Matches shark jaw skeleton.",
+                                    }
+                                )
+                            }
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "organism_match": "EXACT",
+                                    "taxonomic_specificity": "SAME_HIGHER_TAXON",
+                                    "anatomy_match": "EXACT",
+                                    "depicts_entire_body_without_requested_organ": False,
+                                    "is_genuine_3d_anatomical_model": True,
+                                    "is_decorative_or_entertainment": False,
+                                    "has_misleading_metadata": False,
+                                    "confidence": 0.89,
+                                    "evidence": ["Shark jaw skeleton mentioned"],
+                                    "concerns": [],
+                                    "reasoning": "Matches shark jaw.",
+                                }
+                            )
+                        }
+                    },
+                )
+            return ollama_handler(req)
+
+        # Resume while SHARK JAW still fails -> verification_runs stays 2 (MUS-902 incomplete), MUS-309/901 untouched
         await run_phase4_verification(
             phase2_json=p2_path,
             phase3_candidates_json=p3_path,
@@ -549,9 +608,25 @@ async def test_end_to_end_pipeline_resume_errors_and_cache_preservation(
             exports_dir=test_exports,
             preview_cache_dir=test_previews,
             http_transport=httpx.MockTransport(http_handler),
-            ollama_transport=httpx.MockTransport(ollama_handler),
+            ollama_transport=httpx.MockTransport(ollama_handler_recovery),
         )
-        assert ollama_calls["count"] == calls_after_first
+        assert ollama_calls["count"] > calls_after_first  # Only MUS-902 retried
+        with sqlite3.connect(str(db_path)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM verification_runs").fetchone()[0] == 2
+
+        # Once SHARK JAW recovers, natural resume completes all 3 references cleanly!
+        fail_shark["active"] = False
+        r_recovered = await run_phase4_verification(
+            phase2_json=p2_path,
+            phase3_candidates_json=p3_path,
+            store=store,
+            exports_dir=test_exports,
+            preview_cache_dir=test_previews,
+            http_transport=httpx.MockTransport(http_handler),
+            ollama_transport=httpx.MockTransport(ollama_handler_recovery),
+        )
+        assert r_recovered["verification_status_counts"].get("VERIFICATION_ERROR", 0) == 0
+        assert r_recovered["verification_status_counts"]["VERIFIED_RELEVANT"] == 2
     finally:
         store.close()
 

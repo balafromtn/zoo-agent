@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 from pathlib import Path
-import sqlite3
 import zipfile
 
 import httpx
@@ -21,7 +19,7 @@ from src.curation.models import NormalizedSpecimenRecord
 from src.curation.pilot_selector import select_pilot_assets
 from src.curation.stage5_pipeline import run_phase5_pilot
 from src.curation.store import CurationStore
-from src.curation.technical_validator import find_blender_executable, validate_staged_asset
+from src.curation.technical_validator import validate_staged_asset
 from src.curation.verification_models import (
     CandidateVerificationRecord,
     SemanticVerificationResult,

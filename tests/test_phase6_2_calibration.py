@@ -22,7 +22,7 @@ from src.curation.quality_models import MultimodalQualityLLMResult
 from src.curation.specimen_isolator import analyze_specimen_isolation
 from src.curation.stage5_models import DownloadAttemptRecord, TechnicalValidationResult
 from src.curation.stage6_models import BatchSelectionEntry
-from src.curation.stage6_2_pipeline import build_batch002_readiness_plan, run_phase6_2_calibration
+from src.curation.stage6_2_pipeline import run_phase6_2_calibration
 from src.curation.store import CurationStore
 from src.curation.verification_models import (
     CandidateVerificationRecord,

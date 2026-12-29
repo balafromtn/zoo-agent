@@ -29,14 +29,12 @@ from typing import Any
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 
-from src.config import EXPORTS_DIR, OLLAMA_BASE_URL, OUTPUT_DIR, USER_AGENT, ensure_directories
+from src.config import EXPORTS_DIR, OLLAMA_BASE_URL, USER_AGENT, ensure_directories
 from src.curation.batch_selector import classify_presentation_label, infer_structure_scope
-from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.downloaders import DownloadManager, SourceDownloadAdapter
 from src.curation.downloaders.base import is_safe_http_url
 from src.curation.geometry_quality import analyze_render_visibility, inspect_geometry_quality
 from src.curation.licensing import build_provenance_metadata, evaluate_license_eligibility
-from src.curation.models import NormalizedSpecimenRecord
 from src.curation.quality_assessor import (
     create_multiview_composite,
     extract_educational_label_cues,
@@ -49,12 +47,11 @@ from src.curation.quality_models import (
     RenderVisibilityMetrics,
 )
 from src.curation.specimen_isolator import analyze_specimen_isolation
-from src.curation.stage5_models import DownloadAttemptRecord, TechnicalValidationResult
+from src.curation.stage5_models import TechnicalValidationResult
 from src.curation.stage6_models import BatchSelectionEntry, CuratorReviewRecord
 from src.curation.stage6_pipeline import STAGING_PHASE6_DIR, _dir_size_bytes
 from src.curation.store import CurationStore
 from src.curation.technical_validator import find_blender_executable, run_blender_inspection, validate_staged_asset
-from src.curation.verification_models import CandidateVerificationRecord
 
 logger = logging.getLogger("phase6_2_2_batch002")
 
@@ -841,6 +838,7 @@ async def run_phase6_2_2_batch002(
                         identity=ident,
                         candidate=cand,
                         geom=geom_hint,
+                        store=active_store,
                     )
                 else:
                     llm_res = MultimodalQualityLLMResult(

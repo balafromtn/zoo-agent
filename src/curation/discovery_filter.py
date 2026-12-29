@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import re
-from typing import Any
-
 from src.curation.discovery_models import CandidateStatus, DiscoveredCandidate
 from src.curation.models import NormalizedSpecimenRecord
-
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+from src.curation.text_utils import tokenize_text as _tokens
 
 # High-confidence non-biological / junk indicators (only applied when matched in context)
 _NON_BIO_PHRASES = (
@@ -86,10 +82,6 @@ _BIOLOGICAL_CONTEXT_TOKENS = {
     "insect", "crustacean", "mollusc", "cnidaria", "echinoderm", "sponge", "holotype",
     "vertebrate", "invertebrate", "species", "scientific", "taxonomic", "3d",
 }
-
-
-def _tokens(text: str) -> set[str]:
-    return {t for t in _TOKEN_RE.findall(str(text or "").lower()) if len(t) >= 3}
 
 
 def compute_metadata_completeness(candidate: DiscoveredCandidate) -> float:

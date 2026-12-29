@@ -1,0 +1,4 @@
+# Optional dependencies required only by legacy v1 backfill script (scripts/backfill_3d.py)
+-r requirements.txt
+morphosource>=1.0.0
+requests>=2.31.0

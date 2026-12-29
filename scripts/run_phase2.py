@@ -6,21 +6,22 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import sys
 import time
 
 import httpx
 
-from src.config import EXPORTS_DIR, USER_AGENT, ensure_directories
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.config import EXPORTS_DIR, USER_AGENT, configure_logging, ensure_directories
 from src.curation.excel_ingest import DEFAULT_REFERENCE_XLSX, IngestionReport, ingest_reference_excel
 from src.curation.identity import GBIFStats, resolve_excel_row
 from src.curation.models import NormalizedSpecimenRecord
 from src.curation.store import CurationStore
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-    datefmt="%H:%M:%S",
-)
+configure_logging(include_file=False)
 logger = logging.getLogger("phase2_resolve")
 
 

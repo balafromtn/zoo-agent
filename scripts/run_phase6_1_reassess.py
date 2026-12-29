@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
+from pathlib import Path
+import sys
 
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.config import configure_logging
 from src.curation.stage6_1_pipeline import run_phase6_1_reassessment
 
 
@@ -15,10 +21,7 @@ def main() -> None:
     parser.add_argument("--force-rerender", action="store_true")
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-    )
+    configure_logging(include_file=False)
     report = asyncio.run(
         run_phase6_1_reassessment(batch_id=args.batch_id, force_rerender=args.force_rerender)
     )

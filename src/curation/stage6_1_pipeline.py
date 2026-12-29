@@ -336,6 +336,7 @@ async def run_phase6_1_reassessment(
                         identity=ident,
                         candidate=cand,
                         geom=geom,
+                        store=active_store,
                     )
                 else:
                     llm_res = await run_qwen_multiview_quality_check(
@@ -344,6 +345,7 @@ async def run_phase6_1_reassessment(
                         identity=ident,
                         candidate=cand,
                         geom=geom,
+                        store=active_store,
                     )
 
                 rec = synthesize_quality_classifications(

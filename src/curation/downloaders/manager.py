@@ -13,7 +13,7 @@ import zipfile
 
 import httpx
 
-from src.config import DOWNLOAD_TIMEOUT_SECONDS, OUTPUT_DIR, sanitize_folder_name, slugify
+from src.config import OUTPUT_DIR, sanitize_folder_name, slugify
 from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.licensing import build_provenance_metadata, evaluate_license_eligibility
 from src.curation.stage5_models import DownloadAttemptRecord

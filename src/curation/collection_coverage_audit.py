@@ -27,10 +27,7 @@ from src.curation.batch_selector import _MATCH_CLASS_PRIORITY, reconcile_eligibl
 from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.licensing import evaluate_license_eligibility
 from src.curation.models import NormalizedSpecimenRecord
-from src.curation.stage6_2_1_shortlist import (
-    _INSPECTED_AUDIT_OBSERVATIONS,
-    is_curated_shortlist_mismatch,
-)
+from src.curation.stage6_2_1_shortlist import is_curated_shortlist_mismatch
 from src.curation.store import CurationStore
 from src.curation.verification_models import CandidateVerificationRecord
 

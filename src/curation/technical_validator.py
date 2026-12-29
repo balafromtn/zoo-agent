@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import trimesh
 
+from src.config import BLENDER_EXECUTABLE
 from src.curation.stage5_models import PolyComplexityTier, TechnicalStatus, TechnicalValidationResult
 
 DEFAULT_BLENDER_PATHS = (
@@ -28,11 +29,17 @@ EXCESSIVE_TRIANGLES_THRESHOLD = 1_500_000
 
 
 def find_blender_executable() -> Path | None:
+    if BLENDER_EXECUTABLE:
+        env_path = Path(BLENDER_EXECUTABLE)
+        if env_path.is_file():
+            return env_path
+    w = shutil.which("blender")
+    if w:
+        return Path(w)
     for p in DEFAULT_BLENDER_PATHS:
         if p.is_file():
             return p
-    w = shutil.which("blender")
-    return Path(w) if w else None
+    return None
 
 
 def check_gltf_glb_integrity(mesh_path: Path) -> tuple[bool, bool, str | None]:

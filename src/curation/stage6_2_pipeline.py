@@ -25,7 +25,6 @@ from src.curation.quality_assessor import (
     synthesize_phase6_2_assessment,
 )
 from src.curation.quality_models import (
-    MultimodalQualityLLMResult,
     MuseumQualityAssessmentRecord,
     Phase62CalibratedAssessmentRecord,
     RenderVisibilityMetrics,
@@ -420,7 +419,7 @@ def _write_phase6_2_markdown(
         "",
         "## 2. What Changed & What Was Not Changed",
         "",
-        "- **Changed:** Added conservative [specimen_isolator.py](file:///c:/Users/Balaji/Documents/vscode-codes/zoology_agent/src/curation/specimen_isolator.py) (computes scene-wide, specimen-only, and per-mesh OBB ratios; separates 12-face calibration cubes and detached floating callout clusters while preserving appendages); upgraded [blender_inspect.py](file:///c:/Users/Balaji/Documents/vscode-codes/zoology_agent/src/curation/blender_inspect.py) with isolated multi-view and original single-headlamp `#242424` viewer rendering; calibrated [quality_assessor.py](file:///c:/Users/Balaji/Documents/vscode-codes/zoology_agent/src/curation/quality_assessor.py) and added `stage6_2_quality_assessments` history table in SQLite.",
+        "- **Changed:** Added conservative [specimen_isolator.py](src/curation/specimen_isolator.py) (computes scene-wide, specimen-only, and per-mesh OBB ratios; separates 12-face calibration cubes and detached floating callout clusters while preserving appendages); upgraded [blender_inspect.py](src/curation/blender_inspect.py) with isolated multi-view and original single-headlamp `#242424` viewer rendering; calibrated [quality_assessor.py](src/curation/quality_assessor.py) and added `stage6_2_quality_assessments` history table in SQLite.",
         "- **Not Changed:** All original GLB files, source metadata, licensing gates (`eligible_for_auto_download`), Phase 2–6 SQLite records, `stage6_1_quality_assessments`, Phase 5 pilot files, and production `models_3d` (`424` files) remain untouched.",
         "",
         "## 3. Target Asset Decisions & Evidence",
@@ -677,6 +676,7 @@ async def run_phase6_2_calibration(
                         identity=ident,
                         candidate=cand,
                         geom=geom_hint,
+                        store=active_store,
                     )
                 elif prior_61 is not None and prior_61.multimodal_review.executed:
                     llm_res = prior_61.multimodal_review
@@ -690,6 +690,7 @@ async def run_phase6_2_calibration(
                         identity=ident,
                         candidate=cand,
                         geom=geom,
+                        store=active_store,
                     )
 
                 label_cues = extract_educational_label_cues(cand.model_title, cand.model_description, cand.source_tags)

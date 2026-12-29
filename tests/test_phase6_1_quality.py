@@ -17,10 +17,7 @@ from src.curation.discovery_models import DiscoveredCandidate, make_candidate_id
 from src.curation.geometry_quality import analyze_render_visibility, inspect_geometry_quality
 from src.curation.metadata_screener import assign_shortlists, screen_candidate_metadata
 from src.curation.models import NormalizedSpecimenRecord
-from src.curation.quality_assessor import (
-    extract_educational_label_cues,
-    synthesize_quality_classifications,
-)
+from src.curation.quality_assessor import synthesize_quality_classifications
 from src.curation.quality_models import MultimodalQualityLLMResult
 from src.curation.stage5_models import DownloadAttemptRecord, TechnicalValidationResult
 from src.curation.stage6_models import BatchSelectionEntry

@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+import hashlib
+import io
 from pathlib import Path
 import re
 from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
+from pydantic import BaseModel, Field
 
 from src.curation.discovery_models import DiscoveredCandidate
-from src.curation.geometry_quality import analyze_render_visibility, inspect_geometry_quality
 from src.curation.models import NormalizedSpecimenRecord
 from src.curation.quality_models import (
     CuratorSuitabilityClass,
@@ -20,6 +22,7 @@ from src.curation.quality_models import (
     GeometryQualityClass,
     GeometryQualityMetrics,
     LabelReadinessClass,
+    MatchDecision,
     MultimodalQualityLLMResult,
     MuseumQualityAssessmentRecord,
     OpeningAssessment,
@@ -28,10 +31,30 @@ from src.curation.quality_models import (
     SpecimenIsolationReport,
     VisualQualityRating,
 )
-from src.curation.stage5_models import DownloadAttemptRecord, TechnicalValidationResult
-from src.curation.stage6_models import CuratorReviewRecord
+from src.curation.stage5_models import TechnicalValidationResult
 from src.curation.verification_models import CandidateVerificationRecord
 from src.llm_client import query_ollama_json
+
+QUALITY_PROMPT_VERSION = "quality_v2"
+
+
+class QualityLLMOutput(BaseModel):
+    """Constrained JSON schema expected from Phase 6 multimodal quality checks."""
+
+    visible_object: str
+    is_recognizable: bool
+    is_genuinely_3d: bool
+    consistent_with_requested_specimen: bool
+    anatomical_parts_distinguishable: bool
+    suitable_for_educational_exploration: bool
+    visual_defects: list[str] = Field(default_factory=list)
+    labels_already_present: bool
+    organism_match: MatchDecision
+    anatomy_match: MatchDecision
+    suggested_visual_rating: VisualQualityRating
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
 
 _EDUCATIONAL_LABEL_KEYWORDS: tuple[str, ...] = (
     "anatomical labels",
@@ -148,18 +171,43 @@ def _build_quality_vision_prompt(
     )
 
 
+def _encode_composite_for_qwen(
+    composite_path: Path,
+    *,
+    use_jpeg: bool = True,
+    jpeg_quality: int = 90,
+) -> bytes:
+    """Encode a lossless composite render to full-resolution JPEG q=90 in memory for Qwen inference."""
+    raw_bytes = composite_path.read_bytes()
+    if not use_jpeg:
+        return raw_bytes
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return raw_bytes
+
+
 async def run_qwen_multiview_quality_check(
     ollama_client: httpx.AsyncClient,
     composite_png: Path,
     identity: NormalizedSpecimenRecord,
     candidate: DiscoveredCandidate,
     geom: GeometryQualityMetrics,
+    *,
+    store: Any | None = None,
+    cache_stats: dict[str, int] | None = None,
+    use_jpeg: bool = True,
 ) -> MultimodalQualityLLMResult:
-    """Invoke Qwen Vision on the 4-view studio composite with strict Pydantic output."""
+    """Invoke Qwen Vision on the 4-view studio composite with schema validation & caching."""
     if not composite_png.is_file():
         return MultimodalQualityLLMResult(executed=False, error="Composite studio PNG missing")
 
-    img_b64 = base64.b64encode(composite_png.read_bytes()).decode("ascii")
+    raw_bytes = _encode_composite_for_qwen(composite_png, use_jpeg=use_jpeg)
+    img_b64 = base64.b64encode(raw_bytes).decode("ascii")
+    img_hash = hashlib.sha256(raw_bytes).hexdigest()
     prompt = _build_quality_vision_prompt(identity, candidate, geom)
     try:
         raw = await query_ollama_json(
@@ -169,6 +217,12 @@ async def run_qwen_multiview_quality_check(
             images_b64=[img_b64],
             temperature=0.1,
             num_predict=640,
+            response_model=QualityLLMOutput,
+            store=store,
+            cache_task="phase6_quality",
+            prompt_version=QUALITY_PROMPT_VERSION,
+            image_hashes=[img_hash],
+            cache_stats=cache_stats,
         )
         raw["executed"] = True
         return MultimodalQualityLLMResult.model_validate(raw)

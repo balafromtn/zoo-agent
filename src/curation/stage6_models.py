@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, Field
 
 from .stage5_models import DownloadStatus, ManualApprovalStatus, TechnicalStatus

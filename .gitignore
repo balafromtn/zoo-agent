@@ -30,13 +30,23 @@ zoology_output/models_3d/
 *.zip
 
 # ==============================================================================
-# Log Files
+# Log Files & Large Output Directories (models, staging, plaques, cache)
 # ==============================================================================
 zoology_output/
+zoology_output/models_3d/
+zoology_output/staging/
+zoology_output/plaques/
 zoology_output/logs/
 logs/
 *.log
 *.log.*
+project_docs/
+
+# ==============================================================================
+# Backups & Archive Directories
+# ==============================================================================
+archive/
+backup_archive/
 
 # ==============================================================================
 # SQLite Cache & Runtime State
@@ -48,6 +58,7 @@ zoology_output/cache/
 *.sqlite-shm
 *.db
 *.db-journal
+MASTER_PROMPT.md
 
 # Optional: uncomment if you do not want generated CSV/XLSX/JSON exports pushed
 # zoology_output/exports/

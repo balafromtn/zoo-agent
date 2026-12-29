@@ -13,39 +13,24 @@ import math
 from pathlib import Path
 import sys
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 import bpy
 from mathutils import Vector
 
-
-def _clear_scene() -> None:
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+from src.curation.blender_common import (
+    clear_lights_and_cameras as _clear_lights_and_cameras,
+    clear_scene as _clear_scene,
+    compute_world_bounds as _compute_world_bounds,
+    render_original_viewer_presentation as _common_render_orig_viewer,
+    render_view as _render_view,
+)
 
 
 def _import_glb(mesh_path: Path) -> None:
     bpy.ops.import_scene.gltf(filepath=str(mesh_path))
-
-
-def _clear_lights_and_cameras() -> None:
-    for obj in list(bpy.data.objects):
-        if obj.type in ("CAMERA", "LIGHT"):
-            bpy.data.objects.remove(obj, do_unlink=True)
-
-
-def _compute_world_bounds(mesh_objs: list[bpy.types.Object]) -> tuple[list[float], list[float], list[float]]:
-    if not mesh_objs:
-        return [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
-    mins = [math.inf, math.inf, math.inf]
-    maxs = [-math.inf, -math.inf, -math.inf]
-    for obj in mesh_objs:
-        for corner in obj.bound_box:
-            wc = obj.matrix_world @ Vector(corner)
-            for i in range(3):
-                mins[i] = min(mins[i], float(wc[i]))
-                maxs[i] = max(maxs[i], float(wc[i]))
-    if not all(math.isfinite(v) for v in mins + maxs):
-        return [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
-    dims = [round(maxs[i] - mins[i], 6) for i in range(3)]
-    return [round(v, 6) for v in mins], [round(v, 6) for v in maxs], dims
 
 
 def _has_image_texture(mat: bpy.types.Material) -> bool:
@@ -248,64 +233,17 @@ def _setup_museum_lighting(
     return cam_obj, center, radius
 
 
-def _render_view(
-    cam_obj: bpy.types.Object,
-    center: Vector,
-    direction_vec: Vector,
-    distance: float,
-    out_path: Path,
-    res: int | None = None,
-) -> None:
-    scene = bpy.context.scene
-    if res is not None:
-        scene.render.resolution_x = res
-        scene.render.resolution_y = res
-    cam_loc = center + direction_vec.normalized() * distance
-    cam_obj.location = cam_loc
-    look_dir = center - cam_loc
-    cam_obj.rotation_euler = look_dir.to_track_quat("-Z", "Y").to_euler()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    scene.render.filepath = str(out_path)
-    bpy.ops.render.render(write_still=True)
-
-
 def _render_original_viewer(bmin: list[float], bmax: list[float], dims: list[float], out_path: Path) -> str | None:
-    _clear_lights_and_cameras()
-    scene = bpy.context.scene
-    scene.render.engine = "BLENDER_EEVEE"
-    scene.render.resolution_x = 768
-    scene.render.resolution_y = 768
-    scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
-
-    world = scene.world or bpy.data.worlds.new("OptOrigWorld")
-    scene.world = world
-    world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs[0].default_value = (0.045, 0.045, 0.050, 1.0)
-        bg.inputs[1].default_value = 0.45
-
-    center = Vector(((bmin[0] + bmax[0]) * 0.5, (bmin[1] + bmax[1]) * 0.5, (bmin[2] + bmax[2]) * 0.5))
-    diag = math.sqrt(sum(d * d for d in dims))
-    radius = max(diag * 0.5, 0.05)
-
-    cam_data = bpy.data.cameras.new("OptOrigCam")
-    cam_data.lens = 45.0
-    cam_data.clip_start = max(0.0002, radius * 0.002)
-    cam_data.clip_end = max(1000.0, radius * 60.0)
-    cam_obj = bpy.data.objects.new("OptOrigCam", cam_data)
-    scene.collection.objects.link(cam_obj)
-    scene.camera = cam_obj
-
-    ldata = bpy.data.lights.new("OptOrigHeadlamp", type="SUN")
-    ldata.energy = 1.4
-    lobj = bpy.data.objects.new("OptOrigHeadlamp", ldata)
-    scene.collection.objects.link(lobj)
-    lobj.rotation_euler = (math.radians(52.0), math.radians(10.0), math.radians(38.0))
-
-    _render_view(cam_obj, center, Vector((0.72, -0.72, 0.42)), radius * 2.35, out_path, res=768)
-    return str(out_path) if out_path.is_file() else None
+    return _common_render_orig_viewer(
+        bmin,
+        bmax,
+        dims,
+        out_path,
+        res=768,
+        world_name="OptOrigWorld",
+        cam_name="OptOrigCam",
+        light_name="OptOrigHeadlamp",
+    )
 
 
 def main() -> None:

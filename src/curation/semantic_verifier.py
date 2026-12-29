@@ -2,12 +2,42 @@
 
 from __future__ import annotations
 
+from typing import Any, Literal
+
 import httpx
+from pydantic import BaseModel, Field
 
 from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.models import NormalizedSpecimenRecord
-from src.curation.verification_models import SemanticVerificationResult
+from src.curation.verification_models import MatchDecision, SemanticVerificationResult
 from src.llm_client import query_ollama_json
+
+SEMANTIC_PROMPT_VERSION = "semantic_v2"
+
+
+class SemanticLLMOutput(BaseModel):
+    """Constrained JSON schema expected from Stage B semantic verification."""
+
+    organism_match: MatchDecision
+    taxonomic_specificity: Literal[
+        "EXACT_SPECIES",
+        "SAME_GENUS",
+        "SAME_HIGHER_TAXON",
+        "REPRESENTATIVE",
+        "GENERIC",
+        "WRONG",
+        "UNKNOWN",
+    ]
+    anatomy_match: MatchDecision
+    depicts_entire_body_without_requested_organ: bool
+    is_genuine_3d_anatomical_model: bool
+    is_decorative_or_entertainment: bool
+    has_misleading_metadata: bool
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: list[str] = Field(default_factory=list)
+    concerns: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+
 
 _SEMANTIC_SYSTEM = (
     "You are a scientific museum curator evaluating 3D model metadata for a university zoology museum. "
@@ -71,8 +101,12 @@ async def verify_candidate_semantics(
     client: httpx.AsyncClient,
     identity: NormalizedSpecimenRecord,
     candidate: DiscoveredCandidate,
+    *,
+    store: Any | None = None,
+    cache_stats: dict[str, int] | None = None,
+    bypass_cache: bool = False,
 ) -> SemanticVerificationResult:
-    """Run Stage B semantic metadata evaluation via local Qwen with Pydantic validation."""
+    """Run Stage B semantic metadata evaluation via local Qwen with schema validation & caching."""
     prompt = _build_semantic_prompt(identity, candidate)
     try:
         raw = await query_ollama_json(
@@ -81,6 +115,12 @@ async def verify_candidate_semantics(
             system_prompt=_SEMANTIC_SYSTEM,
             temperature=0.1,
             num_predict=512,
+            response_model=SemanticLLMOutput,
+            store=store,
+            cache_task="phase4_semantic",
+            prompt_version=SEMANTIC_PROMPT_VERSION,
+            cache_stats=cache_stats,
+            bypass_cache=bypass_cache,
         )
         raw["executed"] = True
         if "depicts_entire_body_without_requested_organ" in raw:

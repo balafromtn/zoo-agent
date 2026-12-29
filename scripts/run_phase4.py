@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
-from logging.handlers import RotatingFileHandler
+from pathlib import Path
 import sys
 
 import httpx
 
-from src.config import LOG_FILE, ensure_directories
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.config import configure_logging
 from src.curation.verification_pipeline import (
     BENCHMARK_REFERENCE_IDS,
     regenerate_phase4_exports_from_store,
@@ -19,33 +22,13 @@ from src.curation.verification_pipeline import (
 from src.llm_client import check_ollama_health
 
 
-def _setup_logging() -> None:
-    ensure_directories()
-    fmt = logging.Formatter(
-        fmt="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.handlers.clear()
-    for h in (
-        logging.StreamHandler(sys.stdout),
-        RotatingFileHandler(LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"),
-    ):
-        h.setLevel(logging.INFO)
-        h.setFormatter(fmt)
-        root.addHandler(h)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-
-
 async def _verify_ollama() -> bool:
     async with httpx.AsyncClient(timeout=10.0) as client:
         return await check_ollama_health(client)
 
 
 def main() -> None:
-    _setup_logging()
+    configure_logging(include_file=True)
     parser = argparse.ArgumentParser(
         description="Phase 4: Semantic & Visual verification of Phase 3 candidates (NO 3D downloads)"
     )

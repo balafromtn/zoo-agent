@@ -6,6 +6,7 @@ import re
 
 from src.curation.discovery_models import DiscoveredCandidate
 from src.curation.models import NormalizedSpecimenRecord
+from src.curation.text_utils import tokenize_text
 from src.curation.verification_models import MatchDecision, MetadataScreeningResult, ScreeningTier
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -119,7 +120,7 @@ _GENERIC_STOPWORDS = {
 
 
 def _tokens(text: str) -> set[str]:
-    return {t for t in _WORD_RE.findall(str(text or "").lower()) if len(t) >= 3 and t not in _GENERIC_STOPWORDS}
+    return tokenize_text(text, stopwords=_GENERIC_STOPWORDS)
 
 
 def _anatomy_keywords(target: str) -> set[str]:
